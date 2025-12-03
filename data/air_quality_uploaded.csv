@@ -1,0 +1,1946 @@
+#include <windows.h>
+#include <GL/glut.h>
+#include <GL/gl.h>
+#include <GL/glu.h>
+#include <iostream>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <vector>
+#include <sstream>
+#include <iomanip>
+
+// Enhanced engine parameters
+float engineRPM = 800.0f;
+float targetRPM = 800.0f;
+float rpmSmoothing = 0.05f;
+bool isRunning = true;
+bool showWireframe = false;
+bool showExplodedView = false;
+
+// Animation control
+int frameCount = 0;
+float deltaTime = 0.0f;
+int lastTime = 0;
+
+// Enhanced engine components dimensions
+float pistonHeight = 1.2f;
+float pistonDiameter = 1.6f;
+float connectingRodLength = 3.2f;
+float crankRadius = 1.0f;
+float cylinderHeight = 5.5f;
+
+// 4-cylinder engine configuration
+struct Cylinder {
+    float crankAngle;
+    float pistonPosition;
+    float intakeValveLift;
+    float exhaustValveLift;
+    bool intakeOpen;
+    bool exhaustOpen;
+    float sparkTimer;
+    float fuelMix;
+    float exhaustSmoke;
+    float combustionPressure;
+    float temperature;
+    float xOffset;
+    float vibration;
+    float flameIntensity;
+    float fuelSpray;
+};
+
+std::vector<Cylinder> cylinders(4);
+int firingSequence[4] = {1, 3, 4, 2}; // Firing order: 1-3-4-2
+
+// Enhanced camera controls
+float cameraAngleX = 25.0f;
+float cameraAngleY = 45.0f;
+float cameraDistance = 22.0f;
+float cameraOffsetX = 0.0f;
+float cameraOffsetY = 2.0f;
+bool cameraAutoRotate = false;
+
+// Engine states
+enum EngineState { STOPPED, STARTING, RUNNING, ACCELERATING, DECELERATING };
+EngineState engineState = RUNNING;
+
+// Enhanced animation variables
+float engineVibration = 0.0f;
+float engineHeat = 0.0f;
+float exhaustPulse = 0.0f;
+float intakePulse = 0.0f;
+float timingAdvance = 0.0f;
+float engineGlow = 0.0f;
+float motionBlurAmount = 0.0f;
+
+// Performance metrics
+float engineLoad = 0.5f;
+float airFuelRatio = 14.7f;
+float oilPressure = 40.0f;
+float coolantTemp = 85.0f;
+float enginePower = 0.0f;
+float fuelConsumption = 0.0f;
+
+// Enhanced UI controls
+bool showRPMGauge = true;
+bool showTechnical = true;
+bool showStatistics = true;
+bool showEnhancedEffects = true;
+
+// Particle system for exhaust and combustion
+struct Particle {
+    float x, y, z;
+    float vx, vy, vz;
+    float life;
+    float maxLife;
+    float size;
+    float r, g, b, a;
+};
+
+std::vector<Particle> exhaustParticles;
+std::vector<Particle> combustionParticles;
+
+// Function to convert float to string with precision
+std::string floatToString(float value, int precision = 0) {
+    std::stringstream stream;
+    stream << std::fixed << std::setprecision(precision) << value;
+    return stream.str();
+}
+
+std::string intToString(int value) {
+    char buffer[20];
+    sprintf(buffer, "%d", value);
+    return std::string(buffer);
+}
+
+void setMaterial(GLfloat ambient[], GLfloat diffuse[], GLfloat specular[], GLfloat shininess) {
+    glMaterialfv(GL_FRONT, GL_AMBIENT, ambient);
+    glMaterialfv(GL_FRONT, GL_DIFFUSE, diffuse);
+    glMaterialfv(GL_FRONT, GL_SPECULAR, specular);
+    glMaterialf(GL_FRONT, GL_SHININESS, shininess);
+}
+
+void drawCylinder(float radius, float height, int segments, bool capped = true) {
+    // Side
+    glBegin(GL_QUAD_STRIP);
+    for (int i = 0; i <= segments; i++) {
+        float angle = 2.0f * M_PI * i / segments;
+        float x = radius * cos(angle);
+        float y = radius * sin(angle);
+
+        glNormal3f(cos(angle), sin(angle), 0.0f);
+        glVertex3f(x, y, height/2);
+        glVertex3f(x, y, -height/2);
+    }
+    glEnd();
+
+    if (capped) {
+        // Top cap
+        glBegin(GL_POLYGON);
+        glNormal3f(0.0f, 0.0f, 1.0f);
+        for (int i = 0; i <= segments; i++) {
+            float angle = 2.0f * M_PI * i / segments;
+            float x = radius * cos(angle);
+            float y = radius * sin(angle);
+            glVertex3f(x, y, height/2);
+        }
+        glEnd();
+
+        // Bottom cap
+        glBegin(GL_POLYGON);
+        glNormal3f(0.0f, 0.0f, -1.0f);
+        for (int i = 0; i <= segments; i++) {
+            float angle = 2.0f * M_PI * i / segments;
+            float x = radius * cos(angle);
+            float y = radius * sin(angle);
+            glVertex3f(x, y, -height/2);
+        }
+        glEnd();
+    }
+}
+
+void drawAdvancedPiston(int cylinderIndex) {
+    Cylinder& cyl = cylinders[cylinderIndex];
+
+    glPushMatrix();
+
+    float xPos = cyl.xOffset;
+    glTranslatef(xPos + cyl.vibration * 0.1f, 0.0f, 0.0f);
+
+    // Calculate piston position with realistic motion
+    float conrodAngle = asin(crankRadius * sin(cyl.crankAngle) / connectingRodLength);
+    cyl.pistonPosition = crankRadius * cos(cyl.crankAngle) + connectingRodLength * cos(conrodAngle);
+
+    // Position piston with combustion pressure effect
+    float pressureOffset = cyl.combustionPressure * 0.01f;
+    glTranslatef(0.0f, 0.0f, cyl.pistonPosition - cylinderHeight/2 + pistonHeight/2 + pressureOffset);
+
+    // Heat-affected piston color with dynamic temperature
+    float heatFactor = cyl.temperature / 400.0f;
+    GLfloat pistonAmbient[] = {0.3f + heatFactor*0.3f, 0.3f - heatFactor*0.2f, 0.35f - heatFactor*0.2f, 1.0f};
+    GLfloat pistonDiffuse[] = {0.6f + heatFactor*0.3f, 0.6f - heatFactor*0.2f, 0.65f - heatFactor*0.2f, 1.0f};
+    GLfloat pistonSpecular[] = {0.8f + heatFactor*0.2f, 0.8f - heatFactor*0.1f, 0.85f - heatFactor*0.1f, 1.0f};
+    setMaterial(pistonAmbient, pistonDiffuse, pistonSpecular, 70.0f);
+
+    // Main piston body with realistic proportions
+    drawCylinder(pistonDiameter/2, pistonHeight, 32);
+
+    // Piston crown (top) with dome and combustion chamber
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, pistonHeight/2 - 0.05f);
+    GLfloat crownAmbient[] = {0.25f + heatFactor*0.2f, 0.25f - heatFactor*0.1f, 0.3f - heatFactor*0.1f, 1.0f};
+    GLfloat crownDiffuse[] = {0.5f + heatFactor*0.2f, 0.5f - heatFactor*0.1f, 0.55f - heatFactor*0.1f, 1.0f};
+    setMaterial(crownAmbient, crownDiffuse, pistonSpecular, 80.0f);
+
+    // Dome-shaped piston crown
+    glBegin(GL_TRIANGLE_FAN);
+    glNormal3f(0.0f, 0.0f, 1.0f);
+    glVertex3f(0.0f, 0.0f, 0.05f);
+    for (int i = 0; i <= 32; i++) {
+        float angle = 2.0f * M_PI * i / 32;
+        float x = (pistonDiameter/2 - 0.05f) * cos(angle);
+        float y = (pistonDiameter/2 - 0.05f) * sin(angle);
+        glVertex3f(x, y, 0.0f);
+    }
+    glEnd();
+    glPopMatrix();
+
+    // Piston rings (3 compression rings) with enhanced detail
+    glPushMatrix();
+    GLfloat ringAmbient[] = {0.15f, 0.15f, 0.15f, 1.0f};
+    GLfloat ringDiffuse[] = {0.25f, 0.25f, 0.25f, 1.0f};
+    GLfloat ringSpecular[] = {0.4f, 0.4f, 0.4f, 1.0f};
+    setMaterial(ringAmbient, ringDiffuse, ringSpecular, 50.0f);
+
+    float ringPositions[] = {0.15f, 0.0f, -0.15f};
+    float ringWidths[] = {0.06f, 0.08f, 0.06f};
+    for (int i = 0; i < 3; i++) {
+        glPushMatrix();
+        glTranslatef(0.0f, 0.0f, ringPositions[i]);
+        drawCylinder(pistonDiameter/2 + 0.015f, ringWidths[i], 24);
+        glPopMatrix();
+    }
+    glPopMatrix();
+
+    // Piston skirt with wear pattern
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, -pistonHeight/2 + 0.3f);
+    GLfloat skirtAmbient[] = {0.35f, 0.35f, 0.4f, 1.0f};
+    GLfloat skirtDiffuse[] = {0.6f, 0.6f, 0.65f, 1.0f};
+    setMaterial(skirtAmbient, skirtDiffuse, pistonSpecular, 40.0f);
+    drawCylinder(pistonDiameter/2 - 0.05f, 0.6f, 24);
+    glPopMatrix();
+
+    // Wrist pin boss and pin
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, -pistonHeight/2 + 0.2f);
+    GLfloat pinAmbient[] = {0.4f, 0.4f, 0.45f, 1.0f};
+    GLfloat pinDiffuse[] = {0.7f, 0.7f, 0.75f, 1.0f};
+    GLfloat pinSpecular[] = {0.9f, 0.9f, 0.95f, 1.0f};
+    setMaterial(pinAmbient, pinDiffuse, pinSpecular, 90.0f);
+    drawCylinder(0.15f, 1.2f, 16);
+    glPopMatrix();
+
+    glPopMatrix();
+}
+
+void drawAdvancedConnectingRod(int cylinderIndex) {
+    Cylinder& cyl = cylinders[cylinderIndex];
+
+    glPushMatrix();
+
+    float xPos = cyl.xOffset;
+    glTranslatef(xPos, 0.0f, 0.0f);
+
+    // Calculate positions
+    float crankX = crankRadius * sin(cyl.crankAngle);
+    float crankZ = crankRadius * cos(cyl.crankAngle);
+
+    // I-beam connecting rod with realistic proportions
+    float rodAngle = atan2(crankX, cyl.pistonPosition - cylinderHeight/2 - crankZ);
+
+    glRotatef(rodAngle * 180/M_PI, 0.0f, 1.0f, 0.0f);
+
+    // Rod material - forged steel with dynamic stress marks
+    float stress = fabs(sin(cyl.crankAngle * 2)) * (engineRPM / 3000.0f) * 0.2f;
+    GLfloat rodAmbient[] = {0.12f + stress, 0.12f + stress, 0.15f + stress, 1.0f};
+    GLfloat rodDiffuse[] = {0.3f + stress, 0.3f + stress, 0.35f + stress, 1.0f};
+    GLfloat rodSpecular[] = {0.5f, 0.5f, 0.55f, 1.0f};
+    setMaterial(rodAmbient, rodDiffuse, rodSpecular, 60.0f);
+
+    // Main rod body with I-beam shape
+    glTranslatef(0.0f, 0.0f, connectingRodLength/2);
+
+    // Enhanced I-beam profile
+    glBegin(GL_QUADS);
+    // Top flange
+    glNormal3f(0.0f, 1.0f, 0.0f);
+    glVertex3f(-0.25f, 0.15f, connectingRodLength/2);
+    glVertex3f(0.25f, 0.15f, connectingRodLength/2);
+    glVertex3f(0.25f, 0.15f, -connectingRodLength/2);
+    glVertex3f(-0.25f, 0.15f, -connectingRodLength/2);
+
+    // Bottom flange
+    glNormal3f(0.0f, -1.0f, 0.0f);
+    glVertex3f(-0.25f, -0.15f, connectingRodLength/2);
+    glVertex3f(0.25f, -0.15f, connectingRodLength/2);
+    glVertex3f(0.25f, -0.15f, -connectingRodLength/2);
+    glVertex3f(-0.25f, -0.15f, -connectingRodLength/2);
+
+    // Web
+    glNormal3f(1.0f, 0.0f, 0.0f);
+    glVertex3f(-0.08f, 0.15f, connectingRodLength/2);
+    glVertex3f(-0.08f, -0.15f, connectingRodLength/2);
+    glVertex3f(-0.08f, -0.15f, -connectingRodLength/2);
+    glVertex3f(-0.08f, 0.15f, -connectingRodLength/2);
+
+    glNormal3f(-1.0f, 0.0f, 0.0f);
+    glVertex3f(0.08f, 0.15f, connectingRodLength/2);
+    glVertex3f(0.08f, -0.15f, connectingRodLength/2);
+    glVertex3f(0.08f, -0.15f, -connectingRodLength/2);
+    glVertex3f(0.08f, 0.15f, -connectingRodLength/2);
+    glEnd();
+
+    // Big end (crank end) with bearing detail
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, -connectingRodLength/2 + 0.3f);
+    drawCylinder(0.3f, 0.6f, 16);
+
+    // Bearing surface
+    glPushMatrix();
+    GLfloat bearingAmbient[] = {0.1f, 0.1f, 0.1f, 1.0f};
+    GLfloat bearingDiffuse[] = {0.2f, 0.2f, 0.2f, 1.0f};
+    setMaterial(bearingAmbient, bearingDiffuse, rodSpecular, 30.0f);
+    drawCylinder(0.18f, 0.65f, 12);
+    glPopMatrix();
+    glPopMatrix();
+
+    // Small end (piston end)
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, connectingRodLength/2 - 0.2f);
+    drawCylinder(0.25f, 0.4f, 16);
+    glPopMatrix();
+
+    glPopMatrix();
+}
+
+void drawDetailedCrankshaft() {
+    glPushMatrix();
+
+    // Crankshaft material - polished forged steel with dynamic reflections
+    float rotationSpeed = engineRPM / 3000.0f;
+    GLfloat crankAmbient[] = {0.2f, 0.2f, 0.25f, 1.0f};
+    GLfloat crankDiffuse[] = {0.45f + rotationSpeed*0.1f, 0.45f + rotationSpeed*0.1f, 0.5f + rotationSpeed*0.1f, 1.0f};
+    GLfloat crankSpecular[] = {0.8f, 0.8f, 0.85f, 1.0f};
+    setMaterial(crankAmbient, crankDiffuse, crankSpecular, 95.0f);
+
+    // Main shaft with rotation effect
+    glRotatef(90.0f, 0.0f, 1.0f, 0.0f);
+    glRotatef(engineRPM * 0.1f, 1.0f, 0.0f, 0.0f); // Visual rotation effect
+    drawCylinder(0.3f, 14.0f, 32);
+
+    // Counterweights and crank throws with dynamic balancing
+    float throwPositions[] = {-5.25f, -1.75f, 1.75f, 5.25f};
+    float throwAngles[] = {0.0f, 180.0f, 180.0f, 0.0f}; // For 1-3-4-2 firing order
+
+    for (int i = 0; i < 4; i++) {
+        // Crank throw
+        glPushMatrix();
+        glTranslatef(throwPositions[i], 0.0f, 0.0f);
+        drawCylinder(0.45f, 0.8f, 20);
+
+        // Crank pin with rotation
+        glPushMatrix();
+        glRotatef(-90.0f, 0.0f, 1.0f, 0.0f);
+        glRotatef(throwAngles[i] + cylinders[i].crankAngle * 180/M_PI, 1.0f, 0.0f, 0.0f);
+        glTranslatef(0.0f, 0.0f, crankRadius);
+
+        GLfloat pinAmbient[] = {0.25f, 0.25f, 0.3f, 1.0f};
+        GLfloat pinDiffuse[] = {0.55f, 0.55f, 0.6f, 1.0f};
+        setMaterial(pinAmbient, pinDiffuse, crankSpecular, 90.0f);
+        drawCylinder(0.18f, 0.9f, 20);
+        glPopMatrix();
+
+        // Counterweight with dynamic stress visualization
+        glPushMatrix();
+        glTranslatef(0.0f, -0.8f, 0.0f);
+        float stress = fabs(sin(cylinders[i].crankAngle * 4)) * (engineRPM / 3000.0f);
+        GLfloat weightAmbient[] = {0.2f + stress*0.1f, 0.2f + stress*0.1f, 0.25f + stress*0.1f, 1.0f};
+        setMaterial(weightAmbient, crankDiffuse, crankSpecular, 80.0f);
+        drawCylinder(0.8f, 0.3f, 16);
+        glPopMatrix();
+
+        glPopMatrix();
+    }
+
+    // Front pulley with belt grooves
+    glPushMatrix();
+    glTranslatef(-7.5f, 0.0f, 0.0f);
+    drawCylinder(0.8f, 0.4f, 24);
+
+    // Pulley grooves
+    glPushMatrix();
+    GLfloat grooveAmbient[] = {0.1f, 0.1f, 0.1f, 1.0f};
+    GLfloat grooveDiffuse[] = {0.15f, 0.15f, 0.15f, 1.0f};
+    setMaterial(grooveAmbient, grooveDiffuse, crankSpecular, 20.0f);
+    for (int i = -1; i <= 1; i++) {
+        glPushMatrix();
+        glTranslatef(0.0f, 0.0f, i * 0.1f);
+        drawCylinder(0.75f, 0.02f, 24);
+        glPopMatrix();
+    }
+    glPopMatrix();
+    glPopMatrix();
+
+    // Flywheel (rear) with starter ring gear
+    glPushMatrix();
+    glTranslatef(7.5f, 0.0f, 0.0f);
+    drawCylinder(1.2f, 0.6f, 32);
+
+    // Ring gear teeth
+    glPushMatrix();
+    setMaterial(grooveAmbient, grooveDiffuse, crankSpecular, 20.0f);
+    drawCylinder(1.25f, 0.1f, 48);
+    glPopMatrix();
+    glPopMatrix();
+
+    glPopMatrix();
+}
+
+void drawEnhancedValveTrain(int cylinderIndex) {
+    Cylinder& cyl = cylinders[cylinderIndex];
+
+    glPushMatrix();
+    float xPos = cyl.xOffset;
+
+    // Draw intake valve
+    glPushMatrix();
+    float intakeX = xPos - pistonDiameter/2 - 0.35f;
+    float intakeBaseZ = cylinderHeight/2 - 0.7f;
+    glTranslatef(intakeX, 0.0f, intakeBaseZ - cyl.intakeValveLift);
+
+    // Intake valve - bronze color with dynamic wear
+    float valveMovement = cyl.intakeValveLift * 2.0f;
+    GLfloat intakeAmbient[] = {0.5f, 0.4f - valveMovement*0.1f, 0.2f, 1.0f};
+    GLfloat intakeDiffuse[] = {0.7f, 0.6f - valveMovement*0.1f, 0.3f, 1.0f};
+    GLfloat intakeSpecular[] = {0.8f, 0.7f, 0.4f, 1.0f};
+    setMaterial(intakeAmbient, intakeDiffuse, intakeSpecular, 60.0f);
+
+    // Valve stem
+    drawCylinder(0.06f, 1.0f, 12);
+    // Valve head with seat angle
+    glTranslatef(0.0f, 0.0f, 0.5f);
+    glutSolidCone(0.18f, 0.15f, 16, 8);
+
+    // Valve spring with realistic compression
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, 0.6f);
+    GLfloat springAmbient[] = {0.4f, 0.4f, 0.45f, 1.0f};
+    GLfloat springDiffuse[] = {0.6f, 0.6f, 0.65f, 1.0f};
+    setMaterial(springAmbient, springDiffuse, intakeSpecular, 40.0f);
+
+    float compressed = 1.0f - cyl.intakeValveLift/0.6f;
+    // Draw spring as helix
+    glBegin(GL_LINE_STRIP);
+    for (int i = 0; i <= 36; i++) {
+        float angle = i * 10.0f;
+        float radius = 0.1f;
+        float height = (i / 36.0f) * 0.5f * compressed;
+        glVertex3f(radius * cos(angle), radius * sin(angle), height);
+    }
+    glEnd();
+    glPopMatrix();
+
+    glPopMatrix();
+
+    // Draw exhaust valve
+    glPushMatrix();
+    float exhaustX = xPos + pistonDiameter/2 + 0.35f;
+    float exhaustBaseZ = cylinderHeight/2 - 0.7f;
+    glTranslatef(exhaustX, 0.0f, exhaustBaseZ - cyl.exhaustValveLift);
+
+    // Exhaust valve - heat-blued steel with dynamic temperature
+    float heat = cyl.temperature / 500.0f;
+    GLfloat exhaustAmbient[] = {0.3f + heat*0.4f, 0.3f + heat*0.2f, 0.35f - heat*0.3f, 1.0f};
+    GLfloat exhaustDiffuse[] = {0.5f + heat*0.4f, 0.5f + heat*0.2f, 0.55f - heat*0.3f, 1.0f};
+    GLfloat exhaustSpecular[] = {0.7f, 0.7f, 0.75f, 1.0f};
+    setMaterial(exhaustAmbient, exhaustDiffuse, exhaustSpecular, 70.0f);
+
+    // Valve stem
+    drawCylinder(0.065f, 1.0f, 12);
+    // Valve head
+    glTranslatef(0.0f, 0.0f, 0.5f);
+    glutSolidCone(0.19f, 0.16f, 16, 8);
+
+    // Valve spring
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, 0.6f);
+    setMaterial(springAmbient, springDiffuse, exhaustSpecular, 40.0f);
+    float exhaustCompressed = 1.0f - cyl.exhaustValveLift/0.6f;
+
+    // Draw spring as helix
+    glBegin(GL_LINE_STRIP);
+    for (int i = 0; i <= 36; i++) {
+        float angle = i * 10.0f;
+        float radius = 0.11f;
+        float height = (i / 36.0f) * 0.5f * exhaustCompressed;
+        glVertex3f(radius * cos(angle), radius * sin(angle), height);
+    }
+    glEnd();
+    glPopMatrix();
+
+    glPopMatrix();
+
+    // Camshaft representation with lobes
+    glPushMatrix();
+    glTranslatef(xPos, 0.8f, cylinderHeight/2 + 0.3f);
+    GLfloat camAmbient[] = {0.25f, 0.25f, 0.3f, 1.0f};
+    GLfloat camDiffuse[] = {0.5f, 0.5f, 0.55f, 1.0f};
+    setMaterial(camAmbient, camDiffuse, intakeSpecular, 80.0f);
+
+    // Camshaft
+    drawCylinder(0.08f, 1.5f, 12);
+
+    // Cam lobes
+    glPushMatrix();
+    glTranslatef(0.3f, 0.0f, 0.0f);
+    GLfloat lobeAmbient[] = {0.3f, 0.3f, 0.35f, 1.0f};
+    setMaterial(lobeAmbient, camDiffuse, intakeSpecular, 70.0f);
+    drawCylinder(0.15f, 0.2f, 16);
+    glPopMatrix();
+
+    glPushMatrix();
+    glTranslatef(-0.3f, 0.0f, 0.0f);
+    setMaterial(lobeAmbient, camDiffuse, intakeSpecular, 70.0f);
+    drawCylinder(0.15f, 0.2f, 16);
+    glPopMatrix();
+
+    glPopMatrix();
+
+    glPopMatrix();
+}
+
+void drawEnhancedCombustionEffects(int cylinderIndex) {
+    Cylinder& cyl = cylinders[cylinderIndex];
+
+    glPushMatrix();
+    glTranslatef(cyl.xOffset, 0.0f, cylinderHeight/2 - 0.3f);
+
+    // Spark plug and enhanced ignition effects
+    if (cyl.sparkTimer > 0) {
+        glPushMatrix();
+        glTranslatef(0.0f, 0.5f, 0.0f);
+
+        // Spark plug with detailed construction
+        GLfloat plugAmbient[] = {0.2f, 0.2f, 0.25f, 1.0f};
+        GLfloat plugDiffuse[] = {0.4f, 0.4f, 0.45f, 1.0f};
+        GLfloat plugSpecular[] = {0.6f, 0.6f, 0.65f, 1.0f};
+        setMaterial(plugAmbient, plugDiffuse, plugSpecular, 50.0f);
+
+        // Plug body
+        drawCylinder(0.07f, 0.2f, 12);
+
+        // Ceramic insulator
+        glPushMatrix();
+        glTranslatef(0.0f, 0.0f, 0.1f);
+        GLfloat ceramicAmbient[] = {0.8f, 0.8f, 0.9f, 1.0f};
+        GLfloat ceramicDiffuse[] = {0.9f, 0.9f, 1.0f, 1.0f};
+        setMaterial(ceramicAmbient, ceramicDiffuse, plugSpecular, 90.0f);
+        drawCylinder(0.05f, 0.08f, 12);
+        glPopMatrix();
+
+        // Enhanced spark effect with multiple arcs
+        if (cyl.sparkTimer > 0.1f) {
+            glDisable(GL_LIGHTING);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+
+            float sparkIntensity = cyl.sparkTimer;
+            glColor4f(1.0f, 0.9f, 0.3f, sparkIntensity);
+
+            // Multiple spark arcs
+            glLineWidth(3.0f);
+            glBegin(GL_LINES);
+            for (int i = 0; i < 3; i++) {
+                float offset = (i - 1) * 0.03f;
+                glVertex3f(offset, 0.0f, 0.12f);
+                glVertex3f(offset * 2.0f, 0.0f, 0.18f + i * 0.02f);
+            }
+            glEnd();
+            glLineWidth(1.0f);
+
+            // Spark glow with pulsation
+            glColor4f(1.0f, 0.6f, 0.1f, sparkIntensity * 0.6f);
+            float pulse = 0.1f + sin(glutGet(GLUT_ELAPSED_TIME) * 0.1f) * 0.05f;
+            glutSolidSphere(pulse, 12, 12);
+
+            glDisable(GL_BLEND);
+            glEnable(GL_LIGHTING);
+        }
+        glPopMatrix();
+    }
+
+    // Enhanced fuel-air mixture visualization
+    if (cyl.fuelMix > 0.1f && cyl.intakeOpen) {
+        glDisable(GL_LIGHTING);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+        float mixAlpha = cyl.fuelMix * 0.6f;
+        glColor4f(0.1f, 0.8f, 0.1f, mixAlpha);
+
+        // Swirling fuel-air mixture
+        glPushMatrix();
+        glRotatef(glutGet(GLUT_ELAPSED_TIME) * 0.5f, 0.0f, 0.0f, 1.0f);
+        drawCylinder(pistonDiameter/2 - 0.15f, 0.8f, 16);
+        glPopMatrix();
+
+        glDisable(GL_BLEND);
+        glEnable(GL_LIGHTING);
+    }
+
+    // Enhanced combustion flame during power stroke
+    if (cyl.combustionPressure > 30.0f) {
+        glDisable(GL_LIGHTING);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+
+        float flameIntensity = cyl.combustionPressure / 100.0f;
+        cyl.flameIntensity = flameIntensity;
+
+        // Multi-colored flame
+        glColor4f(1.0f, 0.7f, 0.1f, flameIntensity * 0.4f);
+        drawCylinder(pistonDiameter/2 - 0.1f, 0.3f, 12);
+
+        // Hot core
+        glColor4f(1.0f, 0.9f, 0.3f, flameIntensity * 0.3f);
+        drawCylinder(pistonDiameter/2 - 0.2f, 0.2f, 8);
+
+        // Add combustion particles
+        if (showEnhancedEffects && flameIntensity > 0.3f) {
+            for (int i = 0; i < 2; i++) {
+                if (rand() % 100 < 20) {
+                    Particle p;
+                    p.x = cyl.xOffset + ((rand() % 100) / 100.0f - 0.5f) * 0.3f;
+                    p.y = ((rand() % 100) / 100.0f - 0.5f) * 0.3f;
+                    p.z = cylinderHeight/2 - 0.2f + ((rand() % 100) / 100.0f) * 0.4f;
+                    p.vx = ((rand() % 100) / 100.0f - 0.5f) * 0.1f;
+                    p.vy = ((rand() % 100) / 100.0f - 0.5f) * 0.1f;
+                    p.vz = 0.2f + ((rand() % 100) / 100.0f) * 0.3f;
+                    p.life = 1.0f;
+                    p.maxLife = 1.0f;
+                    p.size = 0.05f + ((rand() % 100) / 100.0f) * 0.1f;
+                    p.r = 1.0f;
+                    p.g = 0.6f + ((rand() % 100) / 100.0f) * 0.4f;
+                    p.b = 0.1f;
+                    p.a = 0.8f;
+                    combustionParticles.push_back(p);
+                }
+            }
+        }
+
+        glDisable(GL_BLEND);
+        glEnable(GL_LIGHTING);
+    }
+
+    glPopMatrix();
+}
+
+void drawParticleSystems() {
+    if (!showEnhancedEffects) return;
+
+    glDisable(GL_LIGHTING);
+    glEnable(GL_BLEND);
+    glEnable(GL_POINT_SMOOTH);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+
+    // Update and draw combustion particles
+    for (size_t i = 0; i < combustionParticles.size(); ) {
+        Particle& p = combustionParticles[i];
+
+        // Update particle
+        p.x += p.vx * deltaTime * 10.0f;
+        p.y += p.vy * deltaTime * 10.0f;
+        p.z += p.vz * deltaTime * 10.0f;
+        p.life -= deltaTime * 2.0f;
+
+        // Apply gravity and fade
+        p.vy -= 0.1f * deltaTime;
+        p.vz *= 0.95f;
+
+        if (p.life <= 0.0f) {
+            combustionParticles.erase(combustionParticles.begin() + i);
+        } else {
+            // Draw particle
+            float lifeRatio = p.life / p.maxLife;
+            glPointSize(p.size * 20.0f);
+            glColor4f(p.r, p.g, p.b, p.a * lifeRatio);
+
+            glBegin(GL_POINTS);
+            glVertex3f(p.x, p.y, p.z);
+            glEnd();
+
+            ++i;
+        }
+    }
+
+    // Update and draw exhaust particles
+    for (size_t i = 0; i < exhaustParticles.size(); ) {
+        Particle& p = exhaustParticles[i];
+
+        // Update particle
+        p.x += p.vx * deltaTime * 5.0f;
+        p.y += p.vy * deltaTime * 5.0f;
+        p.z += p.vz * deltaTime * 5.0f;
+        p.life -= deltaTime;
+
+        // Apply turbulence and fade
+        p.vx += ((rand() % 100) / 100.0f - 0.5f) * 0.1f;
+        p.vy += ((rand() % 100) / 100.0f - 0.5f) * 0.1f;
+
+        if (p.life <= 0.0f) {
+            exhaustParticles.erase(exhaustParticles.begin() + i);
+        } else {
+            // Draw particle
+            float lifeRatio = p.life / p.maxLife;
+            glPointSize(p.size * 15.0f);
+            glColor4f(p.r, p.g, p.b, p.a * lifeRatio);
+
+            glBegin(GL_POINTS);
+            glVertex3f(p.x, p.y, p.z);
+            glEnd();
+
+            ++i;
+        }
+    }
+
+    glDisable(GL_POINT_SMOOTH);
+    glDisable(GL_BLEND);
+    glEnable(GL_LIGHTING);
+}
+
+// MISSING FUNCTION IMPLEMENTATIONS - ADDED BELOW
+
+void drawDetailedEngineBlock() {
+    glPushMatrix();
+
+    // Main engine block - cast iron
+    GLfloat blockAmbient[] = {0.35f, 0.35f, 0.4f, 1.0f};
+    GLfloat blockDiffuse[] = {0.6f, 0.6f, 0.65f, 1.0f};
+    GLfloat blockSpecular[] = {0.7f, 0.7f, 0.75f, 1.0f};
+    setMaterial(blockAmbient, blockDiffuse, blockSpecular, 40.0f);
+
+    // Block main body
+    drawCylinder(pistonDiameter/2 + 1.8f, cylinderHeight + 1.2f, 32);
+
+    // Cylinder head
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, cylinderHeight/2 + 0.4f);
+    GLfloat headAmbient[] = {0.4f, 0.4f, 0.45f, 1.0f};
+    GLfloat headDiffuse[] = {0.65f, 0.65f, 0.7f, 1.0f};
+    setMaterial(headAmbient, headDiffuse, blockSpecular, 50.0f);
+    drawCylinder(pistonDiameter/2 + 1.8f, 0.6f, 32);
+
+    // Combustion chamber indentations
+    glPushMatrix();
+    GLfloat chamberAmbient[] = {0.3f, 0.3f, 0.35f, 1.0f};
+    GLfloat chamberDiffuse[] = {0.5f, 0.5f, 0.55f, 1.0f};
+    setMaterial(chamberAmbient, chamberDiffuse, blockSpecular, 60.0f);
+
+    float chamberPositions[] = {-5.25f, -1.75f, 1.75f, 5.25f};
+    for (int i = 0; i < 4; i++) {
+        glPushMatrix();
+        glTranslatef(chamberPositions[i], 0.0f, 0.3f);
+        drawCylinder(pistonDiameter/2 - 0.1f, 0.2f, 16);
+        glPopMatrix();
+    }
+    glPopMatrix();
+    glPopMatrix();
+
+    // Engine mounts
+    glPushMatrix();
+    GLfloat mountAmbient[] = {0.25f, 0.25f, 0.3f, 1.0f};
+    GLfloat mountDiffuse[] = {0.45f, 0.45f, 0.5f, 1.0f};
+    setMaterial(mountAmbient, mountDiffuse, blockSpecular, 30.0f);
+
+    float mountPositions[] = {-6.5f, 6.5f};
+    for (int i = 0; i < 2; i++) {
+        glPushMatrix();
+        glTranslatef(mountPositions[i], 0.0f, -cylinderHeight/2 - 0.8f);
+        drawCylinder(0.6f, 1.2f, 16);
+        glPopMatrix();
+    }
+    glPopMatrix();
+
+    // Semi-transparent cylinder liners
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    GLfloat linerAmbient[] = {0.7f, 0.7f, 0.9f, 0.4f};
+    GLfloat linerDiffuse[] = {0.8f, 0.8f, 1.0f, 0.4f};
+    GLfloat linerSpecular[] = {0.9f, 0.9f, 1.0f, 0.4f};
+    setMaterial(linerAmbient, linerDiffuse, linerSpecular, 90.0f);
+
+    float linerPositions[] = {-5.25f, -1.75f, 1.75f, 5.25f};
+    for (int i = 0; i < 4; i++) {
+        glPushMatrix();
+        glTranslatef(linerPositions[i], 0.0f, 0.0f);
+        drawCylinder(pistonDiameter/2 + 0.15f, cylinderHeight, 24);
+        glPopMatrix();
+    }
+    glDisable(GL_BLEND);
+
+    glPopMatrix();
+}
+
+void drawIntakeManifold() {
+    glPushMatrix();
+
+    // Intake manifold - aluminum
+    GLfloat intakeAmbient[] = {0.5f, 0.5f, 0.55f, 1.0f};
+    GLfloat intakeDiffuse[] = {0.8f, 0.8f, 0.85f, 1.0f};
+    GLfloat intakeSpecular[] = {0.9f, 0.9f, 0.95f, 1.0f};
+    setMaterial(intakeAmbient, intakeDiffuse, intakeSpecular, 80.0f);
+
+    // Intake runners
+    float runnerPositions[] = {-5.25f, -1.75f, 1.75f, 5.25f};
+    for (int i = 0; i < 4; i++) {
+        glPushMatrix();
+        float xPos = runnerPositions[i];
+        glTranslatef(xPos - pistonDiameter/2 - 0.4f, 0.0f, cylinderHeight/2 - 0.3f);
+
+        // Intake runner
+        drawCylinder(0.14f, 0.8f, 12);
+
+        // Air flow effect
+        if (cylinders[i].intakeOpen && intakePulse > 0.5f) {
+            glDisable(GL_LIGHTING);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+            glColor4f(0.7f, 0.8f, 1.0f, intakePulse * 0.4f);
+            glPushMatrix();
+            glTranslatef(-0.4f, 0.0f, 0.0f);
+            glutSolidSphere(0.15f, 6, 6);
+            glPopMatrix();
+
+            glDisable(GL_BLEND);
+            glEnable(GL_LIGHTING);
+        }
+        glPopMatrix();
+    }
+
+    // Plenum
+    glPushMatrix();
+    glTranslatef(0.0f, 0.8f, cylinderHeight/2 + 0.2f);
+    drawCylinder(1.5f, 1.0f, 20);
+    glPopMatrix();
+
+    glPopMatrix();
+}
+
+void drawExhaustManifold() {
+    glPushMatrix();
+
+    // Exhaust manifold - cast iron with heat staining
+    float manifoldHeat = engineHeat * 0.8f;
+    GLfloat manifoldAmbient[] = {0.25f + manifoldHeat*0.3f, 0.2f + manifoldHeat*0.1f, 0.15f, 1.0f};
+    GLfloat manifoldDiffuse[] = {0.45f + manifoldHeat*0.3f, 0.35f + manifoldHeat*0.1f, 0.25f, 1.0f};
+    GLfloat manifoldSpecular[] = {0.6f, 0.5f, 0.4f, 1.0f};
+    setMaterial(manifoldAmbient, manifoldDiffuse, manifoldSpecular, 30.0f);
+
+    // Primary tubes
+    float tubePositions[] = {-5.25f, -1.75f, 1.75f, 5.25f};
+    for (int i = 0; i < 4; i++) {
+        glPushMatrix();
+        float xPos = tubePositions[i];
+        glTranslatef(xPos + pistonDiameter/2 + 0.4f, 0.0f, cylinderHeight/2 - 0.4f);
+
+        // Exhaust port
+        drawCylinder(0.12f, 0.6f, 12);
+
+        // Exhaust pulse effect
+        if (cylinders[i].exhaustOpen && cylinders[i].exhaustSmoke > 0) {
+            glDisable(GL_LIGHTING);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+            float pulseSize = cylinders[i].exhaustSmoke * (1.0f + exhaustPulse);
+            glColor4f(0.5f, 0.4f, 0.3f, cylinders[i].exhaustSmoke * 0.7f);
+
+            glPushMatrix();
+            glTranslatef(0.5f, 0.0f, 0.0f);
+            glBegin(GL_QUADS);
+            glVertex3f(0.0f, -pulseSize, -pulseSize);
+            glVertex3f(0.0f, pulseSize, -pulseSize);
+            glVertex3f(0.0f, pulseSize, pulseSize);
+            glVertex3f(0.0f, -pulseSize, pulseSize);
+            glEnd();
+            glPopMatrix();
+
+            // Heat shimmer
+            if (cylinders[i].temperature > 200.0f) {
+                glColor4f(1.0f, 0.6f, 0.2f, 0.3f);
+                glutSolidSphere(0.2f, 6, 6);
+            }
+
+            glDisable(GL_BLEND);
+            glEnable(GL_LIGHTING);
+        }
+        glPopMatrix();
+    }
+
+    // Collector
+    glPushMatrix();
+    glTranslatef(3.0f, 0.0f, cylinderHeight/2 - 0.8f);
+    drawCylinder(0.25f, 4.0f, 16);
+    glPopMatrix();
+
+    glPopMatrix();
+}
+
+void drawAccessories() {
+    glPushMatrix();
+
+    // Water pump
+    glPushMatrix();
+    glTranslatef(-4.0f, 1.5f, -cylinderHeight/2 - 0.5f);
+    GLfloat pumpAmbient[] = {0.4f, 0.4f, 0.5f, 1.0f};
+    GLfloat pumpDiffuse[] = {0.6f, 0.6f, 0.7f, 1.0f};
+    setMaterial(pumpAmbient, pumpDiffuse, pumpDiffuse, 50.0f);
+    drawCylinder(0.4f, 0.3f, 16);
+    glPopMatrix();
+
+    // Alternator
+    glPushMatrix();
+    glTranslatef(3.0f, 1.2f, -cylinderHeight/2 - 0.3f);
+    GLfloat altAmbient[] = {0.35f, 0.35f, 0.4f, 1.0f};
+    GLfloat altDiffuse[] = {0.55f, 0.55f, 0.6f, 1.0f};
+    setMaterial(altAmbient, altDiffuse, altDiffuse, 40.0f);
+    drawCylinder(0.5f, 0.4f, 16);
+    glPopMatrix();
+
+    // Oil filter
+    glPushMatrix();
+    glTranslatef(5.0f, -1.0f, -cylinderHeight/2 + 0.5f);
+    GLfloat filterAmbient[] = {0.6f, 0.5f, 0.3f, 1.0f};
+    GLfloat filterDiffuse[] = {0.8f, 0.7f, 0.5f, 1.0f};
+    setMaterial(filterAmbient, filterDiffuse, filterDiffuse, 30.0f);
+    drawCylinder(0.3f, 0.6f, 12);
+    glPopMatrix();
+
+    glPopMatrix();
+}
+
+void drawCarChassis() {
+    glPushMatrix();
+
+    // Car body - sports car style
+    GLfloat bodyAmbient[] = {0.1f, 0.1f, 0.4f, 1.0f};
+    GLfloat bodyDiffuse[] = {0.2f, 0.2f, 0.8f, 1.0f};
+    GLfloat bodySpecular[] = {0.4f, 0.4f, 1.0f, 1.0f};
+    setMaterial(bodyAmbient, bodyDiffuse, bodySpecular, 60.0f);
+
+    // Main car body
+    glPushMatrix();
+    glTranslatef(0.0f, -3.0f, 0.0f);
+    glScalef(12.0f, 2.0f, 4.0f);
+    glutSolidCube(1.0f);
+    glPopMatrix();
+
+    // Car roof
+    glPushMatrix();
+    glTranslatef(0.0f, -1.5f, 0.0f);
+    glScalef(8.0f, 1.5f, 3.5f);
+    glutSolidCube(1.0f);
+    glPopMatrix();
+
+    // Wheels
+    GLfloat wheelAmbient[] = {0.1f, 0.1f, 0.1f, 1.0f};
+    GLfloat wheelDiffuse[] = {0.2f, 0.2f, 0.2f, 1.0f};
+    GLfloat wheelSpecular[] = {0.3f, 0.3f, 0.3f, 1.0f};
+    setMaterial(wheelAmbient, wheelDiffuse, wheelSpecular, 30.0f);
+
+    float wheelPositions[][3] = {
+        {-4.0f, -3.5f, 2.2f},  // Front left
+        {4.0f, -3.5f, 2.2f},   // Front right
+        {-4.0f, -3.5f, -2.2f}, // Rear left
+        {4.0f, -3.5f, -2.2f}   // Rear right
+    };
+
+    for (int i = 0; i < 4; i++) {
+        glPushMatrix();
+        glTranslatef(wheelPositions[i][0], wheelPositions[i][1], wheelPositions[i][2]);
+        glutSolidTorus(0.3f, 0.8f, 12, 16);
+        glPopMatrix();
+    }
+
+    // Windshield
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    GLfloat glassAmbient[] = {0.7f, 0.8f, 0.9f, 0.6f};
+    GLfloat glassDiffuse[] = {0.8f, 0.9f, 1.0f, 0.6f};
+    GLfloat glassSpecular[] = {0.9f, 0.95f, 1.0f, 0.6f};
+    setMaterial(glassAmbient, glassDiffuse, glassSpecular, 90.0f);
+
+    glPushMatrix();
+    glTranslatef(0.0f, -1.0f, 1.8f);
+    glScalef(7.0f, 1.0f, 0.1f);
+    glutSolidCube(1.0f);
+    glPopMatrix();
+    glDisable(GL_BLEND);
+
+    glPopMatrix();
+}
+
+void drawRadiatorAndCooling() {
+    glPushMatrix();
+
+    // Radiator
+    glTranslatef(0.0f, -1.0f, 6.0f);
+    GLfloat radiatorAmbient[] = {0.3f, 0.3f, 0.35f, 1.0f};
+    GLfloat radiatorDiffuse[] = {0.5f, 0.5f, 0.55f, 1.0f};
+    GLfloat radiatorSpecular[] = {0.7f, 0.7f, 0.75f, 1.0f};
+    setMaterial(radiatorAmbient, radiatorDiffuse, radiatorSpecular, 40.0f);
+
+    glPushMatrix();
+    glScalef(4.0f, 3.0f, 0.3f);
+    glutSolidCube(1.0f);
+    glPopMatrix();
+
+    // Cooling fans
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, -0.3f);
+    GLfloat fanAmbient[] = {0.4f, 0.4f, 0.45f, 1.0f};
+    GLfloat fanDiffuse[] = {0.6f, 0.6f, 0.65f, 1.0f};
+    setMaterial(fanAmbient, fanDiffuse, radiatorSpecular, 50.0f);
+
+    // Rotating fan blades
+    glRotatef(glutGet(GLUT_ELAPSED_TIME) * 0.1f * engineRPM/1000.0f, 0.0f, 0.0f, 1.0f);
+    for (int i = 0; i < 6; i++) {
+        glPushMatrix();
+        glRotatef(i * 60.0f, 0.0f, 0.0f, 1.0f);
+        glScalef(1.5f, 0.2f, 0.1f);
+        glutSolidCube(1.0f);
+        glPopMatrix();
+    }
+    glPopMatrix();
+
+    glPopMatrix();
+}
+
+void drawTransmission() {
+    glPushMatrix();
+
+    // Transmission housing
+    glTranslatef(0.0f, -1.0f, -8.0f);
+    GLfloat transAmbient[] = {0.25f, 0.25f, 0.3f, 1.0f};
+    GLfloat transDiffuse[] = {0.45f, 0.45f, 0.5f, 1.0f};
+    GLfloat transSpecular[] = {0.6f, 0.6f, 0.65f, 1.0f};
+    setMaterial(transAmbient, transDiffuse, transSpecular, 50.0f);
+
+    glPushMatrix();
+    glScalef(3.0f, 2.5f, 4.0f);
+    glutSolidCube(1.0f);
+    glPopMatrix();
+
+    // Drive shaft
+    glPushMatrix();
+    glTranslatef(0.0f, -1.0f, -2.5f);
+    drawCylinder(0.2f, 8.0f, 12);
+    glPopMatrix();
+
+    glPopMatrix();
+}
+
+void drawTechnicalDisplay() {
+    if (!showTechnical) return;
+
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    gluOrtho2D(0, 1200, 0, 800);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+
+    glDisable(GL_LIGHTING);
+
+    // Technical display background
+    glColor4f(0.0f, 0.0f, 0.0f, 0.7f);
+    glBegin(GL_QUADS);
+    glVertex2f(800, 320);
+    glVertex2f(1150, 320);
+    glVertex2f(1150, 500);
+    glVertex2f(800, 500);
+    glEnd();
+
+    glColor3f(0.5f, 0.5f, 1.0f);
+    glRasterPos2f(810, 480);
+    std::string title = "TECHNICAL DATA";
+    for (const char* c = title.c_str(); *c != '\0'; c++) {
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, *c);
+    }
+
+    // Engine parameters
+    glColor3f(1.0f, 1.0f, 1.0f);
+    std::string params[] = {
+        "Engine Load: " + floatToString(engineLoad * 100, 1) + "%",
+        "Oil Pressure: " + floatToString(oilPressure, 1) + " psi",
+        "Coolant Temp: " + floatToString(coolantTemp, 1) + " C",
+        "Timing Advance: " + floatToString(timingAdvance, 1) + " deg",
+        "Air/Fuel Ratio: " + floatToString(airFuelRatio, 1) + ":1",
+        "Firing Order: 1-3-4-2",
+        "Engine Type: Inline-4 DOHC"
+    };
+
+    for (int i = 0; i < 7; i++) {
+        glRasterPos2f(815, 450 - i * 20);
+        for (const char* c = params[i].c_str(); *c != '\0'; c++) {
+            glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, *c);
+        }
+    }
+
+    glEnable(GL_LIGHTING);
+
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+}
+
+void drawCylinderStatus() {
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    gluOrtho2D(0, 1200, 0, 800);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+
+    glDisable(GL_LIGHTING);
+
+    // Cylinder status background
+    glColor4f(0.0f, 0.0f, 0.0f, 0.7f);
+    glBegin(GL_QUADS);
+    glVertex2f(50, 50);
+    glVertex2f(350, 50);
+    glVertex2f(350, 250);
+    glVertex2f(50, 250);
+    glEnd();
+
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glRasterPos2f(60, 230);
+    std::string title = "CYLINDER STATUS";
+    for (const char* c = title.c_str(); *c != '\0'; c++) {
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, *c);
+    }
+
+    const char* strokeNames[] = {"INTAKE", "COMPRESSION", "POWER", "EXHAUST"};
+    const float strokeColors[][3] = {
+        {0.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {1.0f, 0.5f, 0.0f}
+    };
+
+    for (int i = 0; i < 4; i++) {
+        Cylinder& cyl = cylinders[i];
+        float cycleAngle = fmod(cyl.crankAngle * 180/M_PI + (firingSequence[i]-1)*180, 720.0f);
+        if (cycleAngle < 0) cycleAngle += 720.0f;
+
+        int stroke = (int)(cycleAngle / 180);
+
+        glColor3fv(strokeColors[stroke]);
+        std::string status = "Cyl " + intToString(i+1) + ": " + strokeNames[stroke];
+        if (cyl.sparkTimer > 0) {
+            status += " [SPARK!]";
+        }
+
+        glRasterPos2f(65, 200 - i * 30);
+        for (const char* c = status.c_str(); *c != '\0'; c++) {
+            glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, *c);
+        }
+
+        // Additional cylinder info
+        glColor3f(0.7f, 0.7f, 0.7f);
+        std::string info = "Temp: " + floatToString(cyl.temperature, 0) + "C  Press: " + floatToString(cyl.combustionPressure, 0);
+        glRasterPos2f(65, 185 - i * 30);
+        for (const char* c = info.c_str(); *c != '\0'; c++) {
+            glutBitmapCharacter(GLUT_BITMAP_HELVETICA_10, *c);
+        }
+    }
+
+    glEnable(GL_LIGHTING);
+
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+}
+
+void drawControlsHelp() {
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    gluOrtho2D(0, 1200, 0, 800);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+
+    glDisable(GL_LIGHTING);
+
+    glColor3f(0.8f, 0.8f, 0.8f);
+    glRasterPos2f(50, 30);
+    std::string controls = "CONTROLS: 1/2/3/4=RPM Presets Q/E=RPM Fine Arrows=Rotate Space=Start/Stop W=Wireframe";
+    for (const char* c = controls.c_str(); *c != '\0'; c++) {
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, *c);
+    }
+
+    glRasterPos2f(50, 15);
+    std::string controls2 = "T=Tech Data R=RPM Gauge C=Stats A=Auto-Rotate +/-=Zoom ESC=Quit";
+    for (const char* c = controls2.c_str(); *c != '\0'; c++) {
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, *c);
+    }
+
+    glEnable(GL_LIGHTING);
+
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+}
+
+void drawRealTimeStatistics() {
+    if (!showStatistics) return;
+
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    gluOrtho2D(0, 1200, 0, 800);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+
+    glDisable(GL_LIGHTING);
+
+    // Statistics background
+    glColor4f(0.0f, 0.0f, 0.0f, 0.7f);
+    glBegin(GL_QUADS);
+    glVertex2f(400, 50);
+    glVertex2f(750, 50);
+    glVertex2f(750, 200);
+    glVertex2f(400, 200);
+    glEnd();
+
+    glColor3f(0.5f, 1.0f, 0.5f);
+    glRasterPos2f(410, 180);
+    std::string title = "REAL-TIME STATISTICS";
+    for (const char* c = title.c_str(); *c != '\0'; c++) {
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, *c);
+    }
+
+    // Calculate engine statistics
+    float totalPower = 0.0f;
+    float avgTemperature = 0.0f;
+    int firingCount = 0;
+
+    for (int i = 0; i < 4; i++) {
+        Cylinder& cyl = cylinders[i];
+        avgTemperature += cyl.temperature;
+        if (cyl.sparkTimer > 0.2f) firingCount++;
+
+        // Simple power calculation based on combustion pressure and RPM
+        totalPower += cyl.combustionPressure * (engineRPM / 3000.0f);
+    }
+    avgTemperature /= 4.0f;
+
+    // Estimated horsepower (simplified calculation)
+    float estimatedHP = (totalPower * engineRPM) / 5252.0f;
+
+    glColor3f(1.0f, 1.0f, 1.0f);
+    std::string stats[] = {
+        "Estimated Power: " + floatToString(estimatedHP, 1) + " HP",
+        "Average Temp: " + floatToString(avgTemperature, 1) + " C",
+        "Firing Cylinders: " + intToString(firingCount) + "/4",
+        "Engine State: " + std::string(isRunning ? "RUNNING" : "STOPPED"),
+        "Frame Rate: " + floatToString(1.0f / deltaTime, 1) + " FPS",
+        "Cycle Completion: " + floatToString(fmod(cylinders[0].crankAngle * 180/M_PI, 720.0f)/7.2f, 1) + "%"
+    };
+
+    for (int i = 0; i < 6; i++) {
+        glRasterPos2f(415, 150 - i * 20);
+        for (const char* c = stats[i].c_str(); *c != '\0'; c++) {
+            glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, *c);
+        }
+    }
+
+    glEnable(GL_LIGHTING);
+
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+}
+
+void drawEnhancedRPMGauge() {
+    if (!showRPMGauge) return;
+
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    gluOrtho2D(0, 1200, 0, 800);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+
+    glDisable(GL_LIGHTING);
+
+    // Enhanced gauge background with glass effect
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    // Main gauge background
+    glColor4f(0.0f, 0.0f, 0.0f, 0.85f);
+    glBegin(GL_QUADS);
+    glVertex2f(800, 100);
+    glVertex2f(1150, 100);
+    glVertex2f(1150, 300);
+    glVertex2f(800, 300);
+    glEnd();
+
+    // Glass reflection effect
+    glColor4f(0.8f, 0.9f, 1.0f, 0.1f);
+    glBegin(GL_QUADS);
+    glVertex2f(800, 280);
+    glVertex2f(1150, 280);
+    glVertex2f(1150, 300);
+    glVertex2f(800, 300);
+    glEnd();
+
+    // Gauge border with chrome effect
+    glColor3f(0.6f, 0.6f, 0.8f);
+    glLineWidth(3.0f);
+    glBegin(GL_LINE_LOOP);
+    glVertex2f(800, 100);
+    glVertex2f(1150, 100);
+    glVertex2f(1150, 300);
+    glVertex2f(800, 300);
+    glEnd();
+    glLineWidth(1.0f);
+
+    // RPM text with glow effect
+    if (engineRPM > 2500) {
+        glColor3f(1.0f, 0.2f, 0.2f);
+    } else {
+        glColor3f(0.0f, 1.0f, 1.0f);
+    }
+    glRasterPos2f(810, 280);
+    std::string rpmText = "ENGINE RPM";
+    for (const char* c = rpmText.c_str(); *c != '\0'; c++) {
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, *c);
+    }
+
+    // Current RPM value with color coding
+    if (engineRPM > 2500) {
+        glColor3f(1.0f, 0.0f, 0.0f); // Red for redline
+    } else if (engineRPM > 2000) {
+        glColor3f(1.0f, 1.0f, 0.0f); // Yellow for high RPM
+    } else {
+        glColor3f(0.0f, 1.0f, 0.0f); // Green for normal
+    }
+    glRasterPos2f(810, 250);
+    std::string currentRPM = "CURRENT: " + intToString((int)engineRPM) + " RPM";
+    for (const char* c = currentRPM.c_str(); *c != '\0'; c++) {
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, *c);
+    }
+
+    // Target RPM value
+    glColor3f(1.0f, 1.0f, 0.0f);
+    glRasterPos2f(810, 220);
+    std::string targetRPMText = "TARGET: " + intToString((int)targetRPM) + " RPM";
+    for (const char* c = targetRPMText.c_str(); *c != '\0'; c++) {
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, *c);
+    }
+
+    // Enhanced RPM bar graph with color zones
+    float rpmRatio = engineRPM / 3000.0f;
+
+    // Green zone (0-2000 RPM)
+    if (rpmRatio > 0.666f) {
+        glColor3f(0.0f, 0.6f, 0.0f);
+        glBegin(GL_QUADS);
+        glVertex2f(810, 150);
+        glVertex2f(810 + 320 * 0.666f, 150);
+        glVertex2f(810 + 320 * 0.666f, 180);
+        glVertex2f(810, 180);
+        glEnd();
+    } else {
+        glColor3f(0.0f, 0.6f, 0.0f);
+        glBegin(GL_QUADS);
+        glVertex2f(810, 150);
+        glVertex2f(810 + 320 * rpmRatio, 150);
+        glVertex2f(810 + 320 * rpmRatio, 180);
+        glVertex2f(810, 180);
+        glEnd();
+    }
+
+    // Yellow zone (2000-2500 RPM)
+    if (rpmRatio > 0.666f) {
+        float yellowStart = 810 + 320 * 0.666f;
+        float yellowEnd = (rpmRatio > 0.833f) ? 810 + 320 * 0.833f : 810 + 320 * rpmRatio;
+
+        glColor3f(1.0f, 1.0f, 0.0f);
+        glBegin(GL_QUADS);
+        glVertex2f(yellowStart, 150);
+        glVertex2f(yellowEnd, 150);
+        glVertex2f(yellowEnd, 180);
+        glVertex2f(yellowStart, 180);
+        glEnd();
+    }
+
+    // Red zone (2500-3000 RPM)
+    if (rpmRatio > 0.833f) {
+        float redStart = 810 + 320 * 0.833f;
+        float redEnd = 810 + 320 * rpmRatio;
+
+        glColor3f(1.0f, 0.0f, 0.0f);
+        glBegin(GL_QUADS);
+        glVertex2f(redStart, 150);
+        glVertex2f(redEnd, 150);
+        glVertex2f(redEnd, 180);
+        glVertex2f(redStart, 180);
+        glEnd();
+    }
+
+    // Redline indicator with blinking effect at high RPM
+    if (engineRPM > 2500) {
+        float blink = 0.5f + 0.5f * sin(glutGet(GLUT_ELAPSED_TIME) * 0.01f);
+        glColor3f(1.0f, blink, blink);
+        glBegin(GL_LINES);
+        glVertex2f(810 + 320 * 0.833f, 145);
+        glVertex2f(810 + 320 * 0.833f, 185);
+        glEnd();
+
+        glRasterPos2f(810 + 320 * 0.833f - 15, 140);
+        std::string redline = "REDLINE";
+        for (const char* c = redline.c_str(); *c != '\0'; c++) {
+            glutBitmapCharacter(GLUT_BITMAP_HELVETICA_10, *c);
+        }
+    }
+
+    // Power output display
+    glColor3f(0.8f, 0.8f, 1.0f);
+    glRasterPos2f(810, 190);
+    std::string powerText = "POWER: " + floatToString(enginePower, 1) + " HP";
+    for (const char* c = powerText.c_str(); *c != '\0'; c++) {
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, *c);
+    }
+
+    glDisable(GL_BLEND);
+    glLineWidth(1.0f);
+    glEnable(GL_LIGHTING);
+
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+}
+
+void drawEnhancedMotionBlur() {
+    if (motionBlurAmount > 0.01f && isRunning) {
+        glDisable(GL_LIGHTING);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+        float blurAlpha = motionBlurAmount * 0.4f;
+        glColor4f(0.02f, 0.02f, 0.05f, blurAlpha);
+
+        glBegin(GL_QUADS);
+        glVertex2f(0, 0);
+        glVertex2f(1200, 0);
+        glVertex2f(1200, 800);
+        glVertex2f(0, 800);
+        glEnd();
+
+        glDisable(GL_BLEND);
+        glEnable(GL_LIGHTING);
+    }
+}
+
+void drawEnhancedEngineHeatGlow() {
+    if (engineGlow > 0.01f) {
+        glDisable(GL_LIGHTING);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+
+        // Exhaust manifold glow with pulsation
+        glPushMatrix();
+        float pulse = 0.5f + 0.5f * sin(glutGet(GLUT_ELAPSED_TIME) * 0.005f * engineRPM);
+        float glowIntensity = engineGlow * pulse;
+
+        // Multiple glow points along exhaust
+        float exhaustPositions[] = {-5.25f, -1.75f, 1.75f, 5.25f};
+        for (int i = 0; i < 4; i++) {
+            Cylinder& cyl = cylinders[i];
+            float cylinderGlow = cyl.temperature / 500.0f;
+
+            glPushMatrix();
+            glTranslatef(exhaustPositions[i] + pistonDiameter/2 + 0.8f, 0.0f, cylinderHeight/2 - 0.5f);
+
+            // Core glow
+            glColor4f(1.0f, 0.3f, 0.1f, glowIntensity * cylinderGlow * 0.4f);
+            glutSolidSphere(0.2f + glowIntensity * 0.1f, 10, 10);
+
+            // Outer glow
+            glColor4f(1.0f, 0.6f, 0.2f, glowIntensity * cylinderGlow * 0.2f);
+            glutSolidSphere(0.4f + glowIntensity * 0.2f, 8, 8);
+
+            glPopMatrix();
+        }
+
+        // Engine block general heat glow
+        glColor4f(0.8f, 0.4f, 0.1f, engineGlow * 0.1f);
+        glutSolidSphere(3.0f, 12, 12);
+
+        glPopMatrix();
+
+        glDisable(GL_BLEND);
+        glEnable(GL_LIGHTING);
+    }
+}
+
+void updateEnginePhysics() {
+    // Enhanced RPM control with smoother response
+    float rpmChangeRate = rpmSmoothing * (1.0f + fabs(targetRPM - engineRPM) / 1000.0f);
+    float rpmChange = (targetRPM - engineRPM) * rpmChangeRate;
+    engineRPM += rpmChange;
+
+    // RPM limits with soft boundaries
+    if (engineRPM < 500) engineRPM = 500 + (500 - engineRPM) * 0.1f;
+    if (engineRPM > 3000) engineRPM = 3000 - (engineRPM - 3000) * 0.1f;
+
+    float angleIncrement = (engineRPM * 2.0f * M_PI) / (60.0f * 60.0f);
+
+    // Enhanced engine states with dynamic effects
+    engineHeat = fmin(engineRPM / 3000.0f, 1.0f);
+    exhaustPulse = 0.5f + sin(glutGet(GLUT_ELAPSED_TIME) * 0.01f * engineRPM/1000.0f) * 0.5f;
+    intakePulse = 0.5f + cos(glutGet(GLUT_ELAPSED_TIME) * 0.008f * engineRPM/1000.0f) * 0.5f;
+    engineVibration = sin(glutGet(GLUT_ELAPSED_TIME) * 0.02f * engineRPM/1000.0f) * 0.3f * pow(engineRPM/3000.0f, 1.5f);
+    engineGlow = fmax(0.0f, (engineRPM - 2000.0f) / 1000.0f);
+    motionBlurAmount = fmax(0.0f, (engineRPM - 1800.0f) / 1200.0f);
+
+    // Enhanced performance metrics
+    engineLoad = engineRPM / 3000.0f;
+    oilPressure = 20.0f + (engineRPM / 3000.0f) * 40.0f;
+    coolantTemp = 70.0f + (engineRPM / 3000.0f) * 30.0f + engineHeat * 10.0f;
+    timingAdvance = (engineRPM - 1000.0f) / 2000.0f * 20.0f;
+    enginePower = (engineRPM / 3000.0f) * (engineLoad * 150.0f);
+    fuelConsumption = (engineRPM / 3000.0f) * (engineLoad * 8.0f);
+
+    for (int i = 0; i < 4; i++) {
+        Cylinder& cyl = cylinders[i];
+
+        // Update crank angle with proper phasing for firing order
+        float phaseOffset = (firingSequence[i] - 1) * M_PI; // 180-degree intervals
+        cyl.crankAngle -= angleIncrement;
+
+        // Convert to cycle angle (0-720 degrees)
+        float cycleAngle = fmod(cyl.crankAngle * 180/M_PI + phaseOffset * 180/M_PI, 720.0f);
+        if (cycleAngle < 0) cycleAngle += 720.0f;
+
+        // Enhanced cylinder physics
+        cyl.vibration = sin(cyl.crankAngle * 4 + i) * 0.08f * pow(engineRPM/3000.0f, 1.2f);
+
+        // Enhanced valve timing with variable valve control simulation
+        cyl.intakeValveLift = 0.0f;
+        cyl.exhaustValveLift = 0.0f;
+        cyl.intakeOpen = false;
+        cyl.exhaustOpen = false;
+
+        if (cycleAngle >= 0 && cycleAngle < 180) { // Intake stroke
+            cyl.intakeOpen = true;
+            float intakeAngle = fmax(0.0f, cycleAngle - 10 + timingAdvance);
+            cyl.intakeValveLift = 0.6f * (1.0f - cos(2.0f * M_PI * intakeAngle / 200.0f));
+            cyl.fuelMix = 0.8f + 0.2f * sin(cycleAngle * M_PI/180.0f);
+            cyl.temperature = 80.0f + engineHeat * 20.0f;
+
+            // Fuel spray effect
+            if (cyl.intakeOpen && intakePulse > 0.7f) {
+                cyl.fuelSpray = intakePulse;
+            }
+        }
+        else if (cycleAngle >= 180 && cycleAngle < 360) { // Compression stroke
+            cyl.fuelMix = fmax(0.0f, cyl.fuelMix - 0.03f);
+            cyl.temperature = 100.0f + engineHeat * 50.0f + cyl.fuelMix * 50.0f;
+            cyl.combustionPressure = cyl.fuelMix * 50.0f;
+            cyl.fuelSpray = 0.0f;
+        }
+        else if (cycleAngle >= 360 && cycleAngle < 540) { // Power stroke
+            // Enhanced spark timing with multiple sparks at high RPM
+            if (cycleAngle >= 360 - timingAdvance && cycleAngle < 370 - timingAdvance) {
+                cyl.sparkTimer = 0.3f;
+                cyl.combustionPressure = 80.0f + engineLoad * 40.0f;
+
+                // Add combustion particles
+                if (showEnhancedEffects) {
+                    for (int j = 0; j < 5 + (int)(engineRPM / 600.0f); j++) {
+                        Particle p;
+                        p.x = cyl.xOffset + ((rand() % 100) / 100.0f - 0.5f) * 0.4f;
+                        p.y = ((rand() % 100) / 100.0f - 0.5f) * 0.4f;
+                        p.z = cylinderHeight/2 - 0.1f;
+                        p.vx = ((rand() % 100) / 100.0f - 0.5f) * 0.5f;
+                        p.vy = ((rand() % 100) / 100.0f - 0.5f) * 0.5f;
+                        p.vz = 0.3f + ((rand() % 100) / 100.0f) * 0.4f;
+                        p.life = 0.5f + ((rand() % 100) / 100.0f) * 0.5f;
+                        p.maxLife = p.life;
+                        p.size = 0.03f + ((rand() % 100) / 100.0f) * 0.07f;
+                        p.r = 1.0f;
+                        p.g = 0.5f + ((rand() % 100) / 100.0f) * 0.5f;
+                        p.b = 0.1f;
+                        p.a = 0.9f;
+                        combustionParticles.push_back(p);
+                    }
+                }
+            }
+            cyl.fuelMix = fmax(0.0f, cyl.fuelMix - 0.1f);
+            cyl.combustionPressure = fmax(0.0f, cyl.combustionPressure - 8.0f);
+            cyl.temperature = 300.0f + engineHeat * 200.0f + cyl.combustionPressure * 2.0f;
+            cyl.exhaustSmoke = 0.0f;
+        }
+        else if (cycleAngle >= 540 && cycleAngle < 720) { // Exhaust stroke
+            cyl.exhaustOpen = true;
+            float exhaustAngle = fmax(0.0f, cycleAngle - 530 + timingAdvance);
+            cyl.exhaustValveLift = 0.6f * (1.0f - cos(2.0f * M_PI * exhaustAngle / 200.0f));
+            cyl.exhaustSmoke = 0.7f + 0.3f * sin(cycleAngle * M_PI/180.0f);
+            cyl.temperature = 200.0f + engineHeat * 100.0f;
+            cyl.combustionPressure = 0.0f;
+
+            // Exhaust particles
+            if (showEnhancedEffects && cyl.exhaustOpen && cyl.exhaustSmoke > 0.5f) {
+                if (rand() % 100 < 30) {
+                    Particle p;
+                    p.x = cyl.xOffset + pistonDiameter/2 + 0.8f;
+                    p.y = ((rand() % 100) / 100.0f - 0.5f) * 0.2f;
+                    p.z = cylinderHeight/2 - 0.4f;
+                    p.vx = 0.5f + ((rand() % 100) / 100.0f) * 0.3f;
+                    p.vy = ((rand() % 100) / 100.0f - 0.5f) * 0.1f;
+                    p.vz = ((rand() % 100) / 100.0f - 0.5f) * 0.1f;
+                    p.life = 1.0f + ((rand() % 100) / 100.0f) * 2.0f;
+                    p.maxLife = p.life;
+                    p.size = 0.02f + ((rand() % 100) / 100.0f) * 0.08f;
+                    p.r = 0.3f + ((rand() % 100) / 100.0f) * 0.2f;
+                    p.g = 0.2f + ((rand() % 100) / 100.0f) * 0.1f;
+                    p.b = 0.1f;
+                    p.a = 0.6f;
+                    exhaustParticles.push_back(p);
+                }
+            }
+        }
+
+        // Update spark timer
+        if (cyl.sparkTimer > 0) {
+            cyl.sparkTimer -= 0.1f;
+        }
+
+        // Enhanced cooling with dynamic heat transfer
+        float coolingRate = 2.0f + (coolantTemp - 70.0f) / 10.0f;
+        cyl.temperature -= coolingRate * deltaTime * 10.0f;
+        if (cyl.temperature < 80.0f) cyl.temperature = 80.0f;
+
+        // Fuel spray decay
+        cyl.fuelSpray = fmax(0.0f, cyl.fuelSpray - 0.1f);
+    }
+}
+
+void display() {
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glLoadIdentity();
+
+    // Calculate frame timing
+    int currentTime = glutGet(GLUT_ELAPSED_TIME);
+    deltaTime = (currentTime - lastTime) / 1000.0f;
+    if (deltaTime == 0) deltaTime = 0.016f;
+    lastTime = currentTime;
+    frameCount++;
+
+    // Enhanced camera control with auto-rotation option
+    if (cameraAutoRotate) {
+        cameraAngleY += deltaTime * 10.0f;
+    }
+
+    // Enhanced camera position with smooth vibration
+    float vibrationEffect = engineVibration * (cameraDistance / 20.0f);
+    float camX = cameraDistance * sin(cameraAngleY * M_PI/180) * cos(cameraAngleX * M_PI/180) + cameraOffsetX + vibrationEffect;
+    float camY = cameraDistance * sin(cameraAngleX * M_PI/180) + cameraOffsetY + engineVibration * 3.0f;
+    float camZ = cameraDistance * cos(cameraAngleY * M_PI/180) * cos(cameraAngleX * M_PI/180) + vibrationEffect;
+
+    gluLookAt(camX, camY, camZ,
+              cameraOffsetX, cameraOffsetY, 0.0f,
+              0.0f, 1.0f, 0.0f);
+
+    // Enhanced rendering features
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+    glEnable(GL_LIGHT1);
+    glEnable(GL_LIGHT2);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_COLOR_MATERIAL);
+    glEnable(GL_NORMALIZE);
+
+    if (showWireframe) {
+        glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    } else {
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    }
+
+    // Dynamic lighting setup that responds to engine state
+    GLfloat light0Pos[] = {15.0f, 25.0f, 15.0f, 1.0f};
+    GLfloat light1Pos[] = {-10.0f, 20.0f, -10.0f, 1.0f};
+    GLfloat light2Pos[] = {0.0f, 5.0f, 10.0f, 1.0f}; // Fill light
+
+    // Dynamic light colors based on engine heat
+    float warmFactor = engineHeat * 0.3f;
+    GLfloat whiteLight[] = {1.0f, 1.0f, 1.0f, 1.0f};
+    GLfloat warmLight[] = {1.0f, 0.9f + warmFactor, 0.8f + warmFactor, 1.0f};
+    GLfloat orangeLight[] = {1.0f, 0.7f + warmFactor, 0.3f + warmFactor, 1.0f};
+    GLfloat ambientLight[] = {0.4f + warmFactor*0.1f, 0.4f + warmFactor*0.1f, 0.45f, 1.0f};
+
+    glLightfv(GL_LIGHT0, GL_POSITION, light0Pos);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, whiteLight);
+    glLightfv(GL_LIGHT0, GL_SPECULAR, whiteLight);
+    glLightfv(GL_LIGHT0, GL_AMBIENT, ambientLight);
+
+    glLightfv(GL_LIGHT1, GL_POSITION, light1Pos);
+    glLightfv(GL_LIGHT1, GL_DIFFUSE, warmLight);
+    glLightfv(GL_LIGHT1, GL_SPECULAR, warmLight);
+
+    glLightfv(GL_LIGHT2, GL_POSITION, light2Pos);
+    glLightfv(GL_LIGHT2, GL_DIFFUSE, orangeLight);
+    glLightfv(GL_LIGHT2, GL_SPECULAR, orangeLight);
+
+    // Draw complete car with engine
+    drawCarChassis();
+    drawRadiatorAndCooling();
+    drawTransmission();
+
+    // Draw enhanced engine components
+    drawDetailedEngineBlock();
+    drawIntakeManifold();
+    drawExhaustManifold();
+    drawAccessories();
+    drawDetailedCrankshaft();
+
+    for (int i = 0; i < 4; i++) {
+        drawAdvancedConnectingRod(i);
+        drawAdvancedPiston(i);
+        drawEnhancedValveTrain(i);
+        drawEnhancedCombustionEffects(i);
+    }
+
+    // Draw particle systems
+    drawParticleSystems();
+
+    // Enhanced special effects
+    drawEnhancedEngineHeatGlow();
+    drawEnhancedMotionBlur();
+
+    // Draw enhanced UI elements
+    drawEnhancedRPMGauge();
+    drawTechnicalDisplay();
+    drawCylinderStatus();
+    drawRealTimeStatistics();
+    drawControlsHelp();
+
+    glutSwapBuffers();
+}
+
+void reshape(int w, int h) {
+    glViewport(0, 0, w, h);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    gluPerspective(45.0f, (float)w/h, 0.1f, 100.0f);
+    glMatrixMode(GL_MODELVIEW);
+}
+
+void update(int value) {
+    if (isRunning) {
+        updateEnginePhysics();
+    }
+
+    glutPostRedisplay();
+    glutTimerFunc(16, update, 0); // ~60 FPS
+}
+
+void keyboard(unsigned char key, int x, int y) {
+    switch(key) {
+        case '1': targetRPM = 800.0f; break;
+        case '2': targetRPM = 1500.0f; break;
+        case '3': targetRPM = 2200.0f; break;
+        case '4': targetRPM = 2800.0f; break;
+        case ' ': isRunning = !isRunning; break;
+        case 'w': case 'W': showWireframe = !showWireframe; break;
+        case 't': case 'T': showTechnical = !showTechnical; break;
+        case 'r': case 'R': showRPMGauge = !showRPMGauge; break;
+        case 'c': case 'C': showStatistics = !showStatistics; break;
+        case 'e': case 'E': showEnhancedEffects = !showEnhancedEffects; break;
+        case 'a': case 'A': // Auto-rotate camera
+            cameraAutoRotate = !cameraAutoRotate;
+            break;
+        case '+': cameraDistance = fmax(8.0f, cameraDistance - 1.0f); break;
+        case '-': cameraDistance = fmin(40.0f, cameraDistance + 1.0f); break;
+        case 'q': case 'Q': // Fine RPM control down
+            targetRPM = fmax(500.0f, targetRPM - 25.0f);
+            break;
+        case 'd': case 'D': // Fine RPM control up - CHANGED FROM 'E' TO 'D'
+            targetRPM = fmin(3000.0f, targetRPM + 25.0f);
+            break;
+        case 's': case 'S': // RPM smoothing adjustment
+            rpmSmoothing = fmax(0.01f, fmin(0.2f, rpmSmoothing + 0.02f));
+            std::cout << "RPM Smoothing: " << rpmSmoothing << std::endl;
+            break;
+        case 'x': case 'X':
+            rpmSmoothing = fmax(0.01f, fmin(0.2f, rpmSmoothing - 0.02f));
+            std::cout << "RPM Smoothing: " << rpmSmoothing << std::endl;
+            break;
+        case 27: exit(0); break; // ESC key
+    }
+}
+
+void specialKeys(int key, int x, int y) {
+    switch(key) {
+        case GLUT_KEY_LEFT: cameraAngleY -= 3.0f; break;
+        case GLUT_KEY_RIGHT: cameraAngleY += 3.0f; break;
+        case GLUT_KEY_UP: cameraAngleX = fmax(5.0f, cameraAngleX - 3.0f); break;
+        case GLUT_KEY_DOWN: cameraAngleX = fmin(85.0f, cameraAngleX + 3.0f); break;
+        case GLUT_KEY_HOME: // Reset camera
+            cameraAngleX = 25.0f;
+            cameraAngleY = 45.0f;
+            cameraDistance = 22.0f;
+            cameraAutoRotate = false;
+            break;
+        case GLUT_KEY_PAGE_UP: // RPM fine control up
+            targetRPM = fmin(3000.0f, targetRPM + 10.0f);
+            break;
+        case GLUT_KEY_PAGE_DOWN: // RPM fine control down
+            targetRPM = fmax(500.0f, targetRPM - 10.0f);
+            break;
+    }
+}
+
+void mouse(int button, int state, int x, int y) {
+    // Enhanced mouse control for RPM adjustment
+    if (button == 3 && state == GLUT_DOWN) { // Mouse wheel up
+        targetRPM = fmin(3000.0f, targetRPM + 50.0f);
+    } else if (button == 4 && state == GLUT_DOWN) { // Mouse wheel down
+        targetRPM = fmax(500.0f, targetRPM - 50.0f);
+    }
+}
+
+void initEngine() {
+    // Initialize cylinder positions and phases for inline-4
+    float positions[] = {-5.25f, -1.75f, 1.75f, 5.25f};
+
+    for (int i = 0; i < 4; i++) {
+        cylinders[i].xOffset = positions[i];
+        cylinders[i].crankAngle = (firingSequence[i] - 1) * M_PI; // 180-degree phase difference
+        cylinders[i].sparkTimer = 0.0f;
+        cylinders[i].fuelMix = 0.0f;
+        cylinders[i].exhaustSmoke = 0.0f;
+        cylinders[i].combustionPressure = 0.0f;
+        cylinders[i].temperature = 80.0f;
+        cylinders[i].vibration = 0.0f;
+        cylinders[i].flameIntensity = 0.0f;
+        cylinders[i].fuelSpray = 0.0f;
+    }
+
+    // Initialize particle systems
+    exhaustParticles.clear();
+    combustionParticles.clear();
+}
+
+void init() {
+    // Enhanced OpenGL settings
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_NORMALIZE);
+    glEnable(GL_SMOOTH);
+    glShadeModel(GL_SMOOTH);
+    glEnable(GL_LINE_SMOOTH);
+    glEnable(GL_POINT_SMOOTH);
+    glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
+    glHint(GL_POINT_SMOOTH_HINT, GL_NICEST);
+
+    // Advanced rendering settings
+    glClearColor(0.03f, 0.03f, 0.06f, 1.0f);
+    glClearDepth(1.0f);
+    glDepthFunc(GL_LEQUAL);
+
+    // Initialize timing
+    lastTime = glutGet(GLUT_ELAPSED_TIME);
+
+    // Initialize engine state
+    initEngine();
+    engineRPM = 800.0f;
+    targetRPM = 800.0f;
+    rpmSmoothing = 0.05f;
+}
+
+void printEnhancedWelcomeMessage() {
+    std::cout << "======================================================" << std::endl;
+    std::cout << "    ULTRA REALISTIC CAR ENGINE SIMULATION" << std::endl;
+    std::cout << "======================================================" << std::endl;
+    std::cout << "Engine Type: Inline-4 DOHC 16-valve with VVT" << std::endl;
+    std::cout << "Displacement: 2.0L (1998cc) - High Compression" << std::endl;
+    std::cout << "Firing Order: 1-3-4-2" << std::endl;
+    std::cout << "Max RPM: 3000 (Redline: 2500)" << std::endl;
+    std::cout << "Power: 150 HP @ 2800 RPM (Simulated)" << std::endl;
+    std::cout << "Vehicle: Sports Coupe" << std::endl;
+    std::cout << "======================================================" << std::endl;
+    std::cout << "ENHANCED CONTROLS:" << std::endl;
+    std::cout << "1/2/3/4 - Quick RPM Presets (800/1500/2200/2800)" << std::endl;
+    std::cout << "Q/D - Fine RPM Control (-25/+25)" << std::endl;
+    std::cout << "Page Up/Down - Ultra Fine RPM (-10/+10)" << std::endl;
+    std::cout << "Mouse Wheel - RPM Adjustment (-50/+50)" << std::endl;
+    std::cout << "S/X - Adjust RPM Smoothing" << std::endl;
+    std::cout << "Arrows - Rotate Camera" << std::endl;
+    std::cout << "+/- - Zoom In/Out" << std::endl;
+    std::cout << "A - Toggle Camera Auto-Rotation" << std::endl;
+    std::cout << "HOME - Reset Camera" << std::endl;
+    std::cout << "Space - Start/Stop Engine" << std::endl;
+    std::cout << "W - Toggle Wireframe Mode" << std::endl;
+    std::cout << "T - Toggle Technical Display" << std::endl;
+    std::cout << "R - Toggle RPM Gauge" << std::endl;
+    std::cout << "C - Toggle Statistics Panel" << std::endl;
+    std::cout << "E - Toggle Enhanced Effects" << std::endl;
+    std::cout << "ESC - Quit Simulation" << std::endl;
+    std::cout << "======================================================" << std::endl;
+    std::cout << "FEATURES:" << std::endl;
+    std::cout << "- Complete car chassis with engine bay" << std::endl;
+    std::cout << "- Realistic piston motion physics" << std::endl;
+    std::cout << "- Dynamic valve timing with VVT simulation" << std::endl;
+    std::cout << "- Particle-based combustion and exhaust effects" << std::endl;
+    std::cout << "- Heat glow and motion blur at high RPM" << std::endl;
+    std::cout << "- Dynamic material properties based on temperature" << std::endl;
+    std::cout << "- Real-time performance metrics" << std::endl;
+    std::cout << "======================================================" << std::endl;
+}
+
+int main(int argc, char** argv) {
+    glutInit(&argc, argv);
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_MULTISAMPLE);
+    glutInitWindowSize(1200, 800);
+    glutInitWindowPosition(100, 100);
+    glutCreateWindow("Ultra Realistic Car Engine Simulation - Complete Vehicle with DOHC Inline-4");
+
+    init();
+    printEnhancedWelcomeMessage();
+
+    glutDisplayFunc(display);
+    glutReshapeFunc(reshape);
+    glutKeyboardFunc(keyboard);
+    glutSpecialFunc(specialKeys);
+    glutMouseFunc(mouse);
+    glutTimerFunc(16, update, 0);
+
+    glutMainLoop();
+
+    return 0;
+}
+
